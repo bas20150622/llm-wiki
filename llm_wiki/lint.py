@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from llm_wiki.registry import NAME_PATTERN, read_identity, schema_warning
+from llm_wiki.registry import nfc, read_identity, schema_warning, valid_name
 from llm_wiki.scaffold import CATALOG_TABLES, catalog_name
 
 KIND_TYPE = {
@@ -53,7 +53,8 @@ class Page:
 
 
 def link_target(raw_link: str) -> str:
-    return raw_link.split("|")[0].split("#")[0].strip()
+    """The page or path a wikilink points at, in composed Unicode so `å` typed two ways compares equal."""
+    return nfc(raw_link.split("|")[0].split("#")[0].strip())
 
 
 def read_text(path: Path) -> str | None:
@@ -159,7 +160,7 @@ class Linter:
     def load_pages(self) -> None:
         for kind in KIND_TYPE:
             for path in sorted((self.wiki / kind).glob("*.md")):
-                slug = path.stem
+                slug = nfc(path.stem)
                 text = self.read(path, slug)
                 meta, body = parse_markdown(text) if text is not None else ({}, "")
                 if meta is None:
@@ -182,7 +183,7 @@ class Linter:
             text = self.read(path, catalog_name(topic))
             self.catalogs[topic] = text or ""
         for path in sorted(self.wiki.glob("index-*.md")):
-            if path.stem.removeprefix("index-") not in registry:
+            if nfc(path.stem).removeprefix("index-") not in registry:
                 self.add("warning", "index", path.stem, "catalog for a topic that is not in the registry")
 
     # --- checks ----------------------------------------------------------------
@@ -201,10 +202,10 @@ class Linter:
             return {}
         # An empty registry is valid: topics are added as the wiki grows.
         registry = {
-            row[0]: row[2] for row in table_rows(index_text, "Topics") if len(row) >= 3 and row[0] not in ("", "—")
+            nfc(row[0]): row[2] for row in table_rows(index_text, "Topics") if len(row) >= 3 and row[0] not in ("", "—")
         }
         for topic in registry:
-            if not NAME_PATTERN.match(topic):
+            if not valid_name(topic):
                 self.add("error", "topics", "index", f"topic '{topic}' is not lowercase and hyphenated")
         counts: dict[str, int] = {}
         for page in self.pages.values():
@@ -212,6 +213,8 @@ class Linter:
             if isinstance(topic, (list, dict)):
                 self.add("error", "topics", page.slug, "topic must be a single name, not a list or mapping")
                 continue
+            if isinstance(topic, str):
+                topic = nfc(topic)
             counts[topic] = counts.get(topic, 0) + 1
             if topic not in registry:
                 self.add("error", "topics", page.slug, f"topic '{topic}' is not in the registry")
@@ -355,7 +358,7 @@ class Linter:
                         listed.setdefault(slug, set()).add(topic)
         for slug, page in sorted(self.pages.items()):
             topic, topics = page.meta.get("topic"), listed.get(slug, set())
-            topic = topic if isinstance(topic, str) else None  # A list or mapping is reported by check_topics.
+            topic = nfc(topic) if isinstance(topic, str) else None  # A list or mapping is reported by check_topics.
             if topic in self.catalogs and topic not in topics:
                 self.add("error", "index", slug, f"page is missing from {catalog_name(topic)}.md")
             elif not topics:

@@ -267,3 +267,31 @@ def test_schema_3_index_is_one_error_not_one_per_page(make_wiki):
     index.write_text(index.read_text() + "\n## Sources\n\n| Page | Author | Topic | Date | Status |\n|-|-|-|-|-|\n")
     found = [f for f in lint(root) if f.check == "index"]
     assert len(found) == 1 and "split-index" in found[0].message
+
+
+NFC_A, NFD_A = "å", "å"  # `å` composed, and `a` plus a combining ring: the same letter to a reader
+
+
+def test_unicode_topic_is_valid(make_wiki):
+    from llm_wiki.lint import lint as run_lint
+
+    root = make_wiki(topics={f"b{NFC_A}tliv": "Boats"})
+    assert run_lint(root) == []
+
+
+def test_unicode_spellings_compare_equal_in_links_topics_and_sources(make_wiki):
+    root = build_clean_wiki(make_wiki)
+    # The page file is named composed; its source path and catalog link are spelled decomposed.
+    (root / "raw" / f"V{NFC_A}r").mkdir()
+    (root / "raw" / f"V{NFC_A}r" / "plan.md").write_text("raw source")
+    fm = SOURCE_FM.replace("raw/s.md", f"raw/V{NFD_A}r/plan.md")
+    write_page(root, "sources", f"v{NFC_A}r-plan", fm, f"Links [[a]].\n\n## Raw Source\n[[raw/V{NFD_A}r/plan.md]]")
+    index_with(root, [("Sources", f"| [[v{NFD_A}r-plan]] | x | 2026-01-01 | active |")], topic_count=4)
+    assert [f for f in lint(root) if f.severity != "info" and f.check != "orphans"] == []
+
+    # A second summary of the same raw file, spelled composed, is still a duplicate.
+    write_page(root, "sources", "plan-again", SOURCE_FM.replace("raw/s.md", f"raw/V{NFC_A}r/plan.md"),
+               f"Links [[a]].\n\n## Raw Source\n[[raw/V{NFC_A}r/plan.md]]")
+    index_with(root, [("Sources", "| [[plan-again]] | x | 2026-01-01 | active |")], topic_count=5)
+    found = [f for f in lint(root) if f.check == "duplicates"]
+    assert [(f.severity, f.page) for f in found] == [("error", f"raw/V{NFC_A}r/plan.md")]

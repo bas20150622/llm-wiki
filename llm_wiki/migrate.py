@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 
 from llm_wiki.lint import WIKILINK, read_text, table
-from llm_wiki.registry import NAME_PATTERN, WikiError, read_identity
+from llm_wiki.registry import WikiError, read_identity, valid_name
 from llm_wiki.scaffold import CATALOG_TABLES, catalog_name, catalog_page, registry_section
 
 
@@ -30,7 +30,7 @@ def split_index(root: Path) -> list[str]:
         raise WikiError("index.md has no `## Topics` registry.")
     registry = [(row + ["", ""])[:3] for row in rows if row and row[0] not in ("", "—")]
     topics = [topic for topic, _, _ in registry]
-    invalid = [t for t in topics if not NAME_PATTERN.match(t)]
+    invalid = [t for t in topics if not valid_name(t)]
     if invalid:
         raise WikiError(f"Not split: topic names must be lowercase and hyphenated: {', '.join(invalid)}.")
     existing = [f"wiki/{catalog_name(t)}.md" for t in topics if (wiki / f"{catalog_name(t)}.md").exists()]

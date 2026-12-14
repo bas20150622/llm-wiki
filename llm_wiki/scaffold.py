@@ -21,7 +21,7 @@ def write_identity(root: Path, name: str, scope: str, user_id: str) -> None:
     """Write wiki.toml, CLAUDE.md, AGENTS.md, and the local model setting. Overwrites existing files."""
     values = {
         "name": name,
-        "scope": scope,
+        "scope_suffix": f": {scope.strip()}" if scope.strip() else ".",
         "user_id": user_id,
         "schema_version": str(SCHEMA_VERSION),
         "schema_import": permission_path(SCHEMA_DIR / "CLAUDE.md"),

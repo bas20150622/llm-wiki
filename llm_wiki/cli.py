@@ -13,6 +13,7 @@ from llm_wiki.registry import (
     check_active,
     find_wiki_root,
     load_registry,
+    nfc,
     read_identity,
     refuse_inside_session,
     save_registry,
@@ -25,11 +26,13 @@ AGENTS = ("claude", "codex")
 
 NEW_DESCRIPTION = """\
 Create a wiki at PATH and register it as NAME.
-The wiki root is PATH itself, with raw/ (your sources) and wiki/ (LLM pages) inside.
+The wiki root is PATH itself (NAME is not appended), with raw/ (your sources) and wiki/ (LLM pages) inside.
+NAME is only the handle for `llm-wiki open NAME`: lowercase letters of any alphabet, digits, and hyphens.
 """
 
 NEW_EXAMPLE = """\
-example:
+examples:
+  llm-wiki new vårenergi ~/Clients/OilGas/vårenergi
   llm-wiki new work ~/Work/wiki --scope "Client work and technology" \\
     --topic technology="Software and architecture"
 """
@@ -37,6 +40,7 @@ example:
 
 def cmd_open(args) -> None:
     refuse_inside_session("open")
+    args.name = nfc(args.name)
     wikis = load_registry()
     if args.name not in wikis:
         raise WikiError(f"Unknown wiki '{args.name}'. Registered: {', '.join(sorted(wikis)) or 'none'}.")
@@ -66,7 +70,7 @@ def parse_topics(values: list[str]) -> dict[str, str]:
     topics = {}
     for value in values:
         name, _, description = value.partition("=")
-        validate_name(name)
+        name = validate_name(name, "topic")
         topics[name] = description.strip() or name
     return topics
 
@@ -75,7 +79,7 @@ def cmd_new(args) -> None:
     from llm_wiki.scaffold import create_wiki
 
     refuse_inside_session("new")
-    validate_name(args.name)
+    args.name = validate_name(args.name)
     wikis = load_registry()
     if args.name in wikis:
         raise WikiError(f"A wiki named '{args.name}' is already registered at {wikis[args.name]}.")
@@ -91,10 +95,10 @@ def cmd_new(args) -> None:
 
 def cmd_register(args) -> None:
     refuse_inside_session("register")
-    validate_name(args.name)
+    args.name = validate_name(args.name)
     root = Path(args.path).expanduser().resolve()
     identity = read_identity(root)
-    if identity.get("name") != args.name:
+    if nfc(str(identity.get("name"))) != args.name:
         raise WikiError(f"{root}/wiki.toml declares name '{identity.get('name')}', not '{args.name}'.")
     wikis = load_registry()
     wikis[args.name] = root
@@ -105,6 +109,7 @@ def cmd_register(args) -> None:
 
 def cmd_unregister(args) -> None:
     refuse_inside_session("unregister")
+    args.name = nfc(args.name)
     wikis = load_registry()
     if wikis.pop(args.name, None) is None:
         raise WikiError(f"Unknown wiki '{args.name}'.")
@@ -185,7 +190,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("name", help="wiki name, as in `llm-wiki open NAME`; says nothing about location")
     p.add_argument("path", help="directory that becomes the wiki root (NAME is not appended); must be new or empty")
-    p.add_argument("--scope", required=True, metavar="TEXT", help="one sentence on what the wiki covers; the LLM uses it to judge what belongs")
+    p.add_argument("--scope", default="", metavar="TEXT", help="optional sentence describing the wiki, shown in its CLAUDE.md and AGENTS.md")
     p.add_argument("--topic", action="append", default=[], metavar='NAME="DESCRIPTION"', help="seed a topic; every page gets one topic (repeatable, optional)")
     p.add_argument("--user-id", default="human:bas", metavar="ID", help="your author id, stamped on notes you write (default: human:bas)")
     p.set_defaults(func=cmd_new)

@@ -154,3 +154,101 @@ def test_register_requires_matching_identity(make_wiki):
         run("register", "beta", str(root))
     run("register", "alpha", str(root))
     assert load_registry() == {"alpha": root.resolve()}
+
+
+NFC_NAME = "vårenergi"  # `å` composed
+NFD_NAME = "vårenergi"  # `å` as `a` plus a combining ring, as macOS may supply it
+
+
+def test_new_accepts_unicode_name_without_scope(tmp_path):
+    root = tmp_path / "OilGas" / NFC_NAME
+    run("new", NFD_NAME, str(root))
+
+    assert load_registry() == {NFC_NAME: root.resolve()}
+    assert f'[wikis."{NFC_NAME}"]' in (tmp_path / "config" / "wikis.toml").read_text(encoding="utf-8")
+    assert f'name = "{NFC_NAME}"' in (root / "wiki.toml").read_text(encoding="utf-8")
+    for identity in ("CLAUDE.md", "AGENTS.md"):
+        assert f"This directory is the **{NFC_NAME}** wiki.\n" in (root / identity).read_text(encoding="utf-8")
+
+
+def test_scope_is_written_when_given(tmp_path):
+    root = tmp_path / "w"
+    run("new", "w", str(root), "--scope", "Client notes")
+    assert "This directory is the **w** wiki: Client notes\n" in (root / "CLAUDE.md").read_text()
+
+
+@pytest.mark.parametrize(("name", "reason"), [
+    ("Vårenergi", "uppercase 'V'"),
+    ("vår_energi", "contains '_'"),
+    ("vår energi", "contains ' '"),
+    ("1vår", "starts with '1'"),
+    ("Vår_energi", "contains '_'; it contains uppercase 'V'"),
+])
+def test_invalid_names_say_which_character(tmp_path, capsys, name, reason):
+    with pytest.raises(SystemExit) as exit_info:
+        run("new", name, str(tmp_path / "x"))
+    assert exit_info.value.code == 2
+    assert reason in capsys.readouterr().err
+    assert not (tmp_path / "x").exists()
+
+
+def test_unicode_topic_seeds_a_catalog(tmp_path):
+    root = tmp_path / "w"
+    run("new", "w", str(root), "--topic", "båtliv=Boats")
+    assert (root / "wiki" / "index-båtliv.md").is_file()
+
+
+def test_open_register_and_unregister_accept_either_spelling(tmp_path, monkeypatch):
+    root = tmp_path / NFC_NAME
+    run("new", NFC_NAME, str(root))
+    calls = {}
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(cli.os, "execvpe", lambda file, argv, env: calls.update(env=env))
+    monkeypatch.setattr(cli.os, "chdir", lambda path: None)
+    run("open", NFD_NAME)
+    assert calls["env"]["LLM_WIKI_ACTIVE"] == NFC_NAME
+
+    run("unregister", NFD_NAME)
+    assert load_registry() == {}
+    # A hand-written wiki.toml may hold the decomposed spelling.
+    toml = root / "wiki.toml"
+    toml.write_text(toml.read_text(encoding="utf-8").replace(NFC_NAME, NFD_NAME), encoding="utf-8")
+    run("register", NFC_NAME, str(root))
+    assert load_registry() == {NFC_NAME: root.resolve()}
+
+
+def test_session_guard_compares_names_in_one_spelling(tmp_path, monkeypatch):
+    root = tmp_path / NFC_NAME
+    run("new", NFC_NAME, str(root))
+    monkeypatch.setenv("LLM_WIKI_ACTIVE", NFD_NAME)
+    with pytest.raises(SystemExit) as exit_info:
+        run("lint", str(root))
+    assert exit_info.value.code == 0
+
+
+def test_registry_with_bare_keys_still_loads(tmp_path):
+    path = tmp_path / "config" / "wikis.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text('[wikis.work]\npath = "/x/work"\n')
+    assert load_registry() == {"work": Path("/x/work")}
+
+
+def test_registry_with_one_name_in_two_spellings_is_refused(tmp_path):
+    from llm_wiki.registry import WikiError
+
+    path = tmp_path / "config" / "wikis.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(f'[wikis."{NFC_NAME}"]\npath = "/a"\n\n[wikis."{NFD_NAME}"]\npath = "/b"\n', encoding="utf-8")
+    with pytest.raises(WikiError, match="twice"):
+        load_registry()
+
+
+def test_permissions_cover_both_unicode_spellings_of_a_path(tmp_path):
+    import unicodedata
+
+    a, b = tmp_path / "a", tmp_path / "Vår" / "b"
+    run("new", "a", str(a))
+    run("new", "b", str(b))
+    deny = json.loads((a / ".claude" / "settings.json").read_text())["permissions"]["deny"]
+    for form in ("NFC", "NFD"):
+        assert f"Read({unicodedata.normalize(form, permission_path(b.resolve()))}/**)" in deny

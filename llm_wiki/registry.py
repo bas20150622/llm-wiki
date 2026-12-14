@@ -6,15 +6,14 @@ Commands that reveal or change it refuse to run inside a wiki session started wi
 
 import json
 import os
-import re
 import tomllib
+import unicodedata
 from pathlib import Path
 
 from llm_wiki import SCHEMA_VERSION
 
 ACTIVE_ENV = "LLM_WIKI_ACTIVE"
 IDENTITY_FILE = "wiki.toml"
-NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]*$")
 
 ENGINE_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_DIR = ENGINE_ROOT / "schema"
@@ -34,7 +33,18 @@ def load_registry() -> dict[str, Path]:
     if not path.exists():
         return {}
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    return {name: Path(entry["path"]) for name, entry in data.get("wikis", {}).items()}
+    wikis: dict[str, Path] = {}
+    for name, entry in data.get("wikis", {}).items():
+        key = nfc(name)
+        if key in wikis:
+            raise WikiError(f"{path} lists wiki '{key}' twice, in two Unicode spellings. Remove one entry.")
+        wikis[key] = Path(entry["path"])
+    return wikis
+
+
+def toml_string(text: str) -> str:
+    """A TOML basic string that keeps non-ASCII characters readable. JSON leaves DEL bare; TOML forbids it."""
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def save_registry(wikis: dict[str, Path]) -> None:
@@ -42,14 +52,49 @@ def save_registry(wikis: dict[str, Path]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = ["# Managed by llm-wiki. Maps wiki names to their root directories.", ""]
     for name, root in sorted(wikis.items()):
-        # json.dumps output is a valid TOML basic string.
-        lines += [f"[wikis.{name}]", f"path = {json.dumps(str(root))}", ""]
+        # A quoted key may hold any character.
+        lines += [f"[wikis.{toml_string(name)}]", f"path = {toml_string(str(root))}", ""]
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def validate_name(name: str) -> None:
-    if not NAME_PATTERN.match(name):
-        raise WikiError(f"Invalid wiki name '{name}': use lowercase letters, digits, and hyphens, starting with a letter.")
+def nfc(text: str) -> str:
+    """The composed Unicode spelling. macOS may hand over `å` as `a` plus a combining ring; both become `å`."""
+    return unicodedata.normalize("NFC", text)
+
+
+def name_problem(name: str) -> str | None:
+    """Why `name` is not a valid wiki or topic name, or None when it is.
+
+    A name is lowercase letters of any script, ASCII digits, and hyphens, starting with a letter.
+    """
+    name = nfc(name)
+    if not name:
+        return "it is empty"
+    problems = []
+    if not name[0].isalpha():
+        problems.append(f"it starts with '{name[0]}', not a letter")
+    bad = sorted({c for c in name if not (c.isalpha() or c in "0123456789-")})
+    if bad:
+        problems.append("it contains " + ", ".join(f"'{c}'" for c in bad))
+    upper = sorted({c for c in name if c.lower() != c})
+    if upper:
+        problems.append("it contains uppercase " + ", ".join(f"'{c}'" for c in upper))
+    return "; ".join(problems) or None
+
+
+def valid_name(name: str) -> bool:
+    return name_problem(name) is None
+
+
+def validate_name(name: str, kind: str = "wiki") -> str:
+    """Return `name` in its composed spelling, or refuse it with the reason."""
+    problem = name_problem(name)
+    if problem:
+        raise WikiError(
+            f"Invalid {kind} name '{name}': {problem}. "
+            "Use lowercase letters (any alphabet, so å, ø, æ are fine), digits, and hyphens, starting with a letter."
+        )
+    return nfc(name)
 
 
 def refuse_inside_session(command: str) -> None:
@@ -84,7 +129,7 @@ def find_wiki_root(start: Path) -> Path:
 def check_active(root: Path) -> None:
     """Inside a session, only the session's own wiki may be touched."""
     active = os.environ.get(ACTIVE_ENV)
-    if active and read_identity(root).get("name") != active:
+    if active and nfc(str(read_identity(root).get("name"))) != nfc(active):
         raise WikiError(f"Refused: this session belongs to wiki '{active}'; {root} is a different wiki.")
 
 
@@ -108,10 +153,12 @@ def permission_path(path: Path) -> str:
 
 
 def path_aliases(path: Path) -> list[Path]:
-    """The real path plus every spelling of it through a symlink in the home directory.
+    """The real path plus every spelling of it through a symlink in the home directory, each in both
+    Unicode forms.
 
     Cloud folders are often reachable both ways (~/Dropbox -> ~/Library/CloudStorage/Dropbox), and a deny
-    rule only blocks the spelling it names.
+    rule only blocks the spelling it names. macOS also accepts `å` composed (NFC) or decomposed (NFD) for
+    the same folder, so a rule in one form would not block a path in the other.
     """
     real = path.resolve()
     aliases = {path.absolute(), real}
@@ -120,7 +167,7 @@ def path_aliases(path: Path) -> list[Path]:
             target = entry.resolve()
             if real.is_relative_to(target):
                 aliases.add(entry / real.relative_to(target))
-    return sorted(aliases)
+    return sorted({Path(unicodedata.normalize(form, str(a))) for a in aliases for form in ("NFC", "NFD")})
 
 
 # Registry-revealing commands are denied in every wiki session, in addition to the environment guard.

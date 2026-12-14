@@ -67,8 +67,10 @@ cd ~/tools/llm-wiki && git pull
 ## Usage
 
 ```bash
+llm-wiki new vårenergi ~/Clients/OilGas/vårenergi   # PATH is the wiki root; NAME is not appended
 llm-wiki new work ~/Work/wiki --scope "Client work and technology" \
   --topic technology="Software and architecture" --topic consulting="Methods and industry analysis"
+# Names (wikis and topics): lowercase letters of any alphabet, digits, hyphens. --scope and --topic are optional.
 llm-wiki register private ~/Personal/wiki          # an existing wiki
 llm-wiki list
 
